@@ -1,0 +1,23 @@
+/* The MIDI debug panel: the ports, and every byte across them. */
+.midi-ports tr.gone td { color: var(--dim); text-decoration: line-through; }
+
+.midi-log-scroll {
+  max-height: 22rem; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+.midi-log { display: grid; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.midi-log-line {
+  display: grid; grid-template-columns: 4.5rem 1rem 1fr; gap: .1rem .4rem;
+  padding: .25rem .5rem; border-bottom: 1px solid var(--line);
+}
+.midi-log-line:last-child { border-bottom: none; }
+.midi-log-time, .midi-log-port, .midi-log-dir { color: var(--dim); }
+.midi-log-line.note .midi-log-what { color: var(--dim); font-style: italic; grid-column: 3 / -1; }
+.midi-log-line.error .midi-log-what { color: var(--warn); }
+.midi-log-port, .midi-log-bytes { grid-column: 3; overflow-wrap: anywhere; }
+.midi-log-bytes { font-size: .72rem; }
+
+@media (min-width: 48rem) {
+  .midi-log-line { grid-template-columns: 4.5rem 1rem 14rem 12rem 1fr; }
+  .midi-log-port, .midi-log-bytes { grid-column: auto; }
+}

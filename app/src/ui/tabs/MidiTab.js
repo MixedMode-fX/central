@@ -13,14 +13,17 @@ import { Field, Fields } from '../components/Field.js';
 import { Select } from '../components/Select.js';
 import { IconButton } from '../components/IconButton.js';
 import { RouteCard } from '../panels/RouteCard.js';
+import { MidiDebugPanel } from '../panels/MidiDebug.js';
 import { MUSICAL_PORTS } from '../../protocol/names.js';
 import { describeSupport } from '../../runtime/webmidi.js';
 import { cablesOut } from '../../runtime/midiout.js';
 import '../panels/cards.css';
 
 export function MidiTab(app) {
-  if (!app.device?.capabilities) return Hint('no module');
-  return el('div', {}, ControllerPanel(app), OutputPanel(app), RoutingPanel(app));
+  // The debug panel is there with no module too: a module that will not show
+  // up is what it is for.
+  if (!app.device?.capabilities) return el('div', {}, Hint('no module'), MidiDebugPanel(app));
+  return el('div', {}, ControllerPanel(app), OutputPanel(app), RoutingPanel(app), MidiDebugPanel(app));
 }
 
 // --- routing ---------------------------------------------------------------

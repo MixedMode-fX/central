@@ -7,6 +7,7 @@
 // anything else, and the `.syx` export that works everywhere.
 
 import * as P from '../protocol/generated.js';
+import { midiLog } from './midilog.js';
 
 // Verify this against current browser support before relying on it; the
 // landscape moves. As of writing: Chrome, Edge and Opera support Web MIDI;
@@ -23,12 +24,14 @@ export function describeSupport() {
 
 // Chrome's default MIDI backend on Windows (WinMM) freezes the whole browser
 // when a module it is talking to is unplugged - not the tab, the browser,
-// until it is killed. Its WinRT backend does not, and nothing a page does
-// avoids it, so the page says where the switch is. Null where none is owed.
+// until it is killed. Its WinRT backend (chrome://flags/#use-winrt-midi-api)
+// does not freeze, but has been seen to list no ports at all, so it is not a
+// switch to send anyone to. Nothing a page does avoids the freeze, so the page
+// says so on connecting. Null where none is owed.
 const WINDOWS = /win/i.test(
   globalThis.navigator?.userAgentData?.platform ?? globalThis.navigator?.platform ?? '');
 export const unplugWarning = () => (WINDOWS
-  ? 'turn on chrome://flags/#use-winrt-midi-api before unplugging the module, or Chrome will freeze'
+  ? 'on Windows, unplugging the module while connected can freeze Chrome'
   : null);
 
 // One MIDI access for the whole app, asked for once.
@@ -45,11 +48,17 @@ export const unplugWarning = () => (WINDOWS
 let pending = null;
 export async function access() {
   pending ??= navigator.requestMIDIAccess({ sysex: true })
-    .catch(() => navigator.requestMIDIAccess({ sysex: false }));
+    .catch((error) => {
+      midiLog.note(`SysEx access refused (${error.message}), asking without it`);
+      return navigator.requestMIDIAccess({ sysex: false });
+    });
   try {
-    return await pending;
+    const midi = await pending;
+    midiLog.attach(midi);
+    return midi;
   } catch (error) {
     pending = null;
+    midiLog.note(`MIDI access refused: ${error.message}`);
     throw error;
   }
 }
@@ -108,11 +117,17 @@ const isIdentityReply = (d) => d[0] === 0xf0 && d[1] === P.SYSEX_UNIVERSAL_NON_R
 //
 // The module blinks both LEDs when it answers, which is the only way to tell
 // two of them apart.
-export async function discover(access, { windowMs = 250 } = {}) {
+//
+// Every step is written to the MIDI log (runtime/midilog.js): a module that
+// does not answer is otherwise just "no module answered".
+export async function discover(access, { windowMs = 250, log = midiLog } = {}) {
   const outputs = [...access.outputs.values()].filter(live);
   const inputs = [...access.inputs.values()].filter(live);
+  log.note(`looking for a module: ${inputs.length} inputs, ${outputs.length} outputs`);
   // A port another program holds is refused here, and is not ours anyway.
-  await Promise.all([...inputs, ...outputs].map((port) => port.open().catch(() => {})));
+  await Promise.all([...inputs, ...outputs].map((port) => port.open().catch((error) => {
+    log.note(`${port.type} "${port.name}" would not open: ${error.message}`);
+  })));
 
   const request = [
     0xf0, P.SYSEX_UNIVERSAL_NON_REALTIME, P.SYSEX_BROADCAST_DEVICE,
@@ -133,15 +148,24 @@ export async function discover(access, { windowMs = 250 } = {}) {
         heard = (input, data) => { clearTimeout(timer); resolve({ input, data }); };
         try {
           output.send(request);
-        } catch {
+        } catch (error) {
           // A port that will not take SysEx is not ours.
+          log.note(`"${output.name}" refused the identity request: ${error.message}`);
           clearTimeout(timer);
           resolve(null);
         }
       });
       heard = null;
-      if (reply && !found.some((f) => f.input === reply.input)) {
-        found.push({ input: reply.input, output, deviceId: reply.data[2], name: reply.input.name });
+      if (!reply) { log.note(`"${output.name}": no answer in ${windowMs} ms`); continue; }
+      // The identity reply's version is the protocol's (sysex_handler.cpp,
+      // reply_universal_identity), so a mismatch is known before a word of
+      // the protocol is spoken.
+      const protocol = reply.data[10];
+      log.note(`"${output.name}" answered on "${reply.input.name}"`
+        + (protocol === P.SYSEX_PROTOCOL_VERSION ? ''
+          : ` - its protocol is ${protocol}, this app's ${P.SYSEX_PROTOCOL_VERSION}: flash the firmware`));
+      if (!found.some((f) => f.input === reply.input)) {
+        found.push({ input: reply.input, output, deviceId: reply.data[2], name: reply.input.name, protocol });
       }
     }
   } finally {

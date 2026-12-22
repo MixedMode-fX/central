@@ -4673,4 +4673,114 @@ test('a module unplugged mid-request fails at once and leaves nothing waiting', 
   assert.equal(sends, 1, 'a message went to a port that has gone');
   assert.equal(device.pending.length, 1, 'the failed request is still queued');
   void first;
+// --- the MIDI debug log ---------------------------------------------------------
+
+function fakeMidiAccess({ sysex = true } = {}) {
+  const port = (type, name, state = 'connected') => Object.assign(new EventTarget(), {
+    type, name, state, connection: 'closed', manufacturer: 'PJRC', id: `${type}-${name}`,
+    sent: [], send(data) { this.sent.push([...data]); },
+  });
+  const inputs = new Map([['i', port('input', 'Teensy MIDI')]]);
+  const outputs = new Map([['o', port('output', 'Teensy MIDI')]]);
+  return Object.assign(new EventTarget(), { sysexEnabled: sysex, inputs, outputs });
+}
+
+test('the MIDI log hears every port, both ways, and says what each message is', async () => {
+  const { MidiLog } = await import('../src/runtime/midilog.js');
+  const midi = fakeMidiAccess();
+  const log = new MidiLog({ now: () => 0 });
+  log.attach(midi);
+  assert.equal(log.ports().length, 2);
+  assert.match(log.entries[0].text, /SysEx allowed/);
+
+  const output = midi.outputs.get('o');
+  output.send([0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7]);
+  assert.deepEqual(output.sent, [[0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7]], 'the wrapped send did not send');
+  assert.equal(log.entries.at(-1).what, 'identity request');
+
+  // An input is only heard once listening is on: hearing one opens it.
+  const input = midi.inputs.get('i');
+  const message = (data) => Object.assign(new Event('midimessage'), { data: Uint8Array.from(data) });
+  input.dispatchEvent(message([0x90, 60, 100]));
+  assert.equal(log.entries.at(-1).direction, 'out');
+  log.listen(true);
+  input.dispatchEvent(message([0x90, 60, 100]));
+  assert.equal(log.entries.at(-1).direction, 'in');
+  assert.equal(log.entries.at(-1).what, 'note on ch 1');
+
+  // The monitor's polling is counted, not logged.
+  input.dispatchEvent(message([0xf0, P.SYSEX_MANUFACTURER, 0, P.SysexCommand.SYSEX_MONITOR, 0xf7]));
+  assert.equal(log.hidden, 1);
+  log.setHidePolling(false);
+  input.dispatchEvent(message([0xf0, P.SYSEX_MANUFACTURER, 0, P.SysexCommand.SYSEX_MONITOR, 0xf7]));
+  assert.equal(log.entries.at(-1).what, 'SysEx MONITOR');
+
+  // A port coming and going is a line of its own.
+  input.state = 'disconnected';
+  midi.dispatchEvent(Object.assign(new Event('statechange'), { port: input }));
+  assert.match(log.entries.at(-1).text, /input "Teensy MIDI" is disconnected/);
+});
+
+test('the MIDI log says when SysEx was refused, and a refused send', async () => {
+  const { MidiLog } = await import('../src/runtime/midilog.js');
+  const midi = fakeMidiAccess({ sysex: false });
+  const log = new MidiLog({ now: () => 0 });
+  const output = midi.outputs.get('o');
+  output.send = () => { throw new Error('SysEx not allowed'); };
+  log.attach(midi);
+  assert.match(log.entries[0].text, /SysEx REFUSED/);
+  assert.throws(() => output.send([0xf0, 0xf7]));
+  assert.equal(log.entries.at(-1).error, 'refused: SysEx not allowed');
+});
+
+test('the MIDI log is a ring', async () => {
+  const { MidiLog } = await import('../src/runtime/midilog.js');
+  const log = new MidiLog({ limit: 3, now: () => 0 });
+  for (let i = 0; i < 5; i++) log.note(`line ${i}`);
+  assert.deepEqual(log.entries.map((e) => e.text), ['line 2', 'line 3', 'line 4']);
+  assert.equal(log.seq, 5);
+});
+
+test('the MIDI debug panel lists the ports and asks for a module only with no cable in use', async () => {
+  const { MidiLog } = await import('../src/runtime/midilog.js');
+  const { MidiDebug } = await import('../src/services/mididebug.js');
+  const { MidiDebugPanel } = await import('../src/ui/panels/MidiDebug.js');
+  const log = new MidiLog({ now: () => 0 });
+  log.attach(fakeMidiAccess());
+  const asked = [];
+  const session = { device: null, usingModule: false };
+  const app = fakeApp({ patch: codec.emptyPatch() });
+  app.session = session;
+  app.midiDebug = new MidiDebug({ render: () => {}, session, log, find: async (a) => asked.push(a) });
+  withDom(() => {
+    const panel = MidiDebugPanel(app);
+    assert.match(words(panel), /Teensy MIDI/);
+    assert.match(words(panel), /SysEx allowed/);
+  });
+  await app.midiDebug.probe();
+  assert.equal(asked.length, 1, 'with nothing on the cable, discovery should run');
+});
+
+test('the MIDI log names a NAK, and a module older than the app', async () => {
+  const { describe } = await import('../src/runtime/midilog.js');
+  const nak = (version) => [0xf0, P.SYSEX_MANUFACTURER, 0, P.SysexCommand.SYSEX_NAK, version, P.SysexError.SYSEX_ERR_BAD_VERSION, 0xf7];
+  assert.equal(describe(nak(P.SYSEX_PROTOCOL_VERSION)), 'NAK BAD_VERSION');
+  assert.match(describe(nak(P.SYSEX_PROTOCOL_VERSION - 1)), /protocol \d+, app \d+: flash the firmware/);
+});
+
+test('a module on another protocol is named as that, at once, not as a timeout', async () => {
+  const sent = [];
+  const transport = { onMessage(fn) { this.deliver = fn; }, send(bytes) { sent.push(bytes); } };
+  const device = new Device(transport);
+  const asked = device.readIdentity();
+  const older = P.SYSEX_PROTOCOL_VERSION - 1;
+  const started = Date.now();
+  transport.deliver([0xf0, P.SYSEX_MANUFACTURER, 0, P.SysexCommand.SYSEX_NAK, older, P.SysexError.SYSEX_ERR_BAD_VERSION, 0xf7]);
+  await assert.rejects(asked, new RegExp(`speaks protocol ${older} and this app ${P.SYSEX_PROTOCOL_VERSION}`));
+  assert.ok(Date.now() - started < 500, 'a NAK should end the wait, not the timeout');
+
+  // Any other refusal says what was refused and why.
+  const again = device.readCapabilities();
+  transport.deliver([0xf0, P.SYSEX_MANUFACTURER, 0, P.SysexCommand.SYSEX_NAK, P.SYSEX_PROTOCOL_VERSION, P.SysexError.SYSEX_ERR_BUSY, 0xf7]);
+  await assert.rejects(again, /capabilities was refused: SYSEX_ERR_BUSY/);
 });

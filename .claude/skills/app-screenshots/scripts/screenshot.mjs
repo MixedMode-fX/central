@@ -50,6 +50,8 @@ const opt = {
   theme: null,
   fullPage: false,
   wait: 0,
+  // Browser permissions granted up front, e.g. `midi-sysex` for Web MIDI.
+  grant: [],
 };
 
 const args = process.argv.slice(2);
@@ -58,6 +60,7 @@ for (let i = 0; i < args.length; i++) {
     case '--width': opt.widths.push(args[++i]); break;
     case '--path': opt.path = args[++i]; break;
     case '--click': opt.steps.push({ click: args[++i] }); break;
+    case '--grant': opt.grant.push(args[++i]); break;
     // Some of the app is only reachable through a <select>, and a select is
     // not opened by a click: an example patch is loaded by choosing it, and
     // everything it puts on the page is unphotographable without this.
@@ -173,6 +176,7 @@ for (const w of opt.widths) {
     // source, so a `--path '#anchor'` lands instantly instead of gliding.
     reducedMotion: 'reduce',
     ...(opt.theme ? { colorScheme: opt.theme } : {}),
+    ...(opt.grant.length ? { permissions: opt.grant } : {}),
   });
   const page = await context.newPage();
   page.on('console', (m) => { if (m.type() === 'error') console.error(`  console: ${m.text()}`); });

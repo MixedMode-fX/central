@@ -25,6 +25,9 @@ import { Transport } from './transport.js';
 import { Surface } from './surface.js';
 import { Patches } from './patches.js';
 import { Audio } from './audio.js';
+import { MidiDebug } from './mididebug.js';
+import { versionMismatch } from '../protocol/device.js';
+import * as P from '../protocol/generated.js';
 
 export function createApp({ root, view, wasmUrl }) {
   const state = createState();
@@ -82,7 +85,10 @@ export function createApp({ root, view, wasmUrl }) {
   // The audio rack and the USB socket: the module's, written straight to it
   // (services/audio.js).
   const audio = new Audio({ session, render, fail: (message) => app.fail(message) });
-  Object.assign(app, { render, arrangement, session, editor, patches, play, transport, surface, audio });
+  // Every MIDI port and every byte across them, for a module that does not
+  // show up (services/mididebug.js).
+  const midiDebug = new MidiDebug({ render, session });
+  Object.assign(app, { render, arrangement, session, editor, patches, play, transport, surface, audio, midiDebug });
 
   app.say = (message) => editor.say(message);
   app.fail = (message) => editor.fail(message);
@@ -173,13 +179,27 @@ export function createApp({ root, view, wasmUrl }) {
     const support = describeSupport();
     if (!support.ok) { app.say(support.reason); return; }
     app.say('looking for a module…');
+    state.error = null;
     let transport = null;
+    let port = null;
     try {
       const midi = await access();
       const found = await discover(midi);
-      if (!found.length) { app.say('no module answered'); return; }
+      if (!found.length) {
+        // Said where it cannot be missed: the status line under the title
+        // is easy to read past, and "nothing happened" is the worst answer.
+        app.fail(midi.inputs.size
+          ? 'no module answered: is it plugged in, and not held open by another program? The MIDI debug panel on the MIDI tab shows what was asked and what came back'
+          : 'the browser sees no MIDI ports at all - in Chrome on Windows, turn chrome://flags/#use-winrt-midi-api off');
+        state.status = 'no module found';
+        render();
+        return;
+      }
+      port = controlPort(found);
+      // Before the page's own module is stopped: there is no talking to a
+      // module on another protocol, and no reason to lose the one that works.
+      if (port.protocol !== P.SYSEX_PROTOCOL_VERSION) throw new Error(versionMismatch(port.protocol));
       const kept = patches.stash();
-      const port = controlPort(found);
       // The module in the page is about to stop playing, and a note it sent
       // out of this computer is only ended by a note-off: nothing will send
       // one once it has stopped.
@@ -204,9 +224,11 @@ export function createApp({ root, view, wasmUrl }) {
       // rather than editing one that stopped answering halfway through.
       if (transport && session.device?.transport === transport) {
         transport.close();
-        await app.useModule({ silent: true });
+        await app.useModule({ silent: true }).catch(() => {});
       }
-      state.status = `could not connect: ${error.message}`;
+      const where = port ? ` to ${port.name}` : '';
+      app.fail(`could not connect${where}: ${error.message}`);
+      state.status = `could not connect${where}`;
     }
     render();
   };

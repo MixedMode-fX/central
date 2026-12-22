@@ -131,7 +131,17 @@ else
   # The one-file page is its own root, already built by prepare: index.html
   # plus mmmc.wasm beside it. A page that was already being served is served
   # again as it is now - the build wrote over the file the server reads.
-  [[ -f "$run_dir/prepared" ]] && emulator/build.sh >>"$run_dir/setup.log" 2>&1
+  #
+  # A build that cannot run is said out loud: serving last month's page in
+  # silence looks exactly like the app having lost its newest tabs.
+  if ! command -v clang++ >/dev/null || ! command -v wasm-ld >/dev/null; then
+    log "WARNING: no clang++/wasm-ld - serving a STALE page built $(date -r emulator/dist/index.html 2>/dev/null || echo never)"
+    log "         install LLVM (clang and lld) to build the current one"
+  elif ! emulator/build.sh >>"$run_dir/setup.log" 2>&1; then
+    log "the page did not build - not serving a stale one"
+    tail -30 "$run_dir/setup.log"
+    exit 1
+  fi
   spawn app python3 -m http.server "$PORT" --bind 127.0.0.1 --directory emulator/dist
   base="http://127.0.0.1:$PORT"
 fi

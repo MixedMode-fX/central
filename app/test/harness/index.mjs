@@ -13,6 +13,8 @@ import { Device } from '../../src/protocol/device.js';
 import { EmbeddedModule } from '../../src/runtime/module.js';
 import { Listener } from '../../src/runtime/audio/listener.js';
 import { Monitor } from '../../src/runtime/monitor.js';
+import { MidiLog } from '../../src/runtime/midilog.js';
+import { MidiDebug } from '../../src/services/mididebug.js';
 import { createState } from '../../src/services/state.js';
 import { Live } from '../../src/services/render.js';
 import { emptyNode } from '../../src/protocol/codec.js';
@@ -91,10 +93,14 @@ export function fakeApp({ patch, globals, device = null, module = null, controll
     editor[name] = record(name);
   }
   editor.caps = device?.capabilities ?? null;
+  const session = { offline, usingModule: Boolean(module), modLive, macroLive, globalsLive, monitor };
   return {
     state, device, module, monitor, controller, calls, editor,
     live: new Live(),
-    session: { offline, usingModule: Boolean(module), modLive, macroLive, globalsLive, monitor },
+    session,
+    // A log of its own, never granted access: the MIDI tab draws the debug
+    // panel's first state, and nothing here asks a browser for MIDI.
+    midiDebug: new MidiDebug({ render: () => {}, session, log: new MidiLog(), requestAccess: record('midiAccess') }),
     render: () => {},
     say: record('say'),
     fail: record('fail'),

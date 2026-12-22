@@ -43,6 +43,7 @@ node .claude/skills/app-screenshots/scripts/screenshot.mjs --width phone --width
 | `--width phone\|tablet\|desktop\|<px>` | Repeatable. phone=390, tablet=768, desktop=1440. |
 | `--path <path>` | Page or `#fragment` to open. Default `/`. |
 | `--click <selector>` | Repeatable, applied in order — open a tab, expand a panel. |
+| `--grant <permission>` | Repeatable. Grant a browser permission up front — `midi` and `midi-sysex` for the MIDI debug panel. |
 | `--theme light\|dark` | Force a colour scheme rather than taking the runner's. |
 | `--full-page` | Capture the whole scroll height, not just the viewport. |
 | `--element <selector>` | Capture one element (the first match) rather than the page — a lane or a card at the foot of a long page. |

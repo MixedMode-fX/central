@@ -73,13 +73,24 @@ export class Device extends EventTarget {
   // which is exactly the bug this comment exists because of. `partialOk` is
   // for the one caller that genuinely wants whatever turned up.
   request(bytes, isDone, { timeout = REPLY_TIMEOUT_MS, partialOk = false, what = 'the module' } = {}) {
+    const device = this;
     return new Promise((resolve, reject) => {
       const replies = [];
       const waiter = {
         done: false,
         offer(reply) {
           replies.push(reply);
-          if (!isDone(reply, replies)) return;
+          const done = isDone(reply, replies);
+          // A NAK the caller was not expecting is the answer all the same:
+          // waiting out the timeout for a reply that is not coming turned
+          // "the module refused this" into "the answer never completed".
+          if (!done && device.isReply(reply, P.SysexCommand.SYSEX_NAK)) {
+            waiter.done = true;
+            clearTimeout(timer);
+            reject(nakError(reply, `${what} was refused`));
+            return;
+          }
+          if (!done) return;
           waiter.done = true;
           clearTimeout(timer);
           resolve(replies);
@@ -822,11 +833,22 @@ export class Device extends EventTarget {
 
   throwOnNak(reply, context = 'the module refused it') {
     if (!reply) throw new Error('the module did not answer');
-    if (this.isReply(reply, P.SysexCommand.SYSEX_NAK)) {
-      const name = P.SysexErrorName[reply[5]] ?? reply[5];
-      throw new Error(`${context}: ${name}`);
-    }
+    if (this.isReply(reply, P.SysexCommand.SYSEX_NAK)) throw nakError(reply, context);
   }
+}
+
+// What a NAK says, in words. Every reply carries the version of the module
+// that sent it, so a module flashed with another protocol than the app's is
+// named as that rather than as the message it happened to refuse.
+export const versionMismatch = (theirs) =>
+  `the module's firmware speaks protocol ${theirs} and this app ${P.SYSEX_PROTOCOL_VERSION}: `
+  + 'flash it with the firmware that matches this app';
+
+export function nakError(reply, context) {
+  if (reply[5] === P.SysexError.SYSEX_ERR_BAD_VERSION && reply[4] !== P.SYSEX_PROTOCOL_VERSION) {
+    return new Error(versionMismatch(reply[4]));
+  }
+  return new Error(`${context}: ${P.SysexErrorName[reply[5]] ?? reply[5]}`);
 }
 
 // One SYSEX_MONITOR frame, byte for byte as src/protocol/sysex.h lays it out.

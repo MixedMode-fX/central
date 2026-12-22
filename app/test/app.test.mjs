@@ -4673,6 +4673,8 @@ test('a module unplugged mid-request fails at once and leaves nothing waiting', 
   assert.equal(sends, 1, 'a message went to a port that has gone');
   assert.equal(device.pending.length, 1, 'the failed request is still queued');
   void first;
+});
+
 // --- the MIDI debug log ---------------------------------------------------------
 
 function fakeMidiAccess({ sysex = true } = {}) {
